@@ -146,6 +146,27 @@
       </label>
       <p class="hint">请求区间始终是 t0–t1；缓存按所需时间范围与内存预算管理，预算不足只触发驱逐/重解码，绝不裁剪请求区间。</p>
     </section>
+
+    <section class="card" id="rowMapCard">
+      <h2>②b 逐行映射切片 <span class="hint-inline">屏幕位置 → 源时刻</span></h2>
+      <div class="seg" id="mappingSeg">        <button type="button" data-mapping="field" class="seg-btn active">时间场<small>连续场</small></button>
+        <button type="button" data-mapping="rows" class="seg-btn">逐行切片<small>冻结/慢放</small></button>
+      </div>
+      <p class="hint" id="mappingHint">逐行切片把每一行拆成可编辑的源时间片段：带内可插入静止帧与慢放区，同一源帧可对应多个屏幕时刻。点选一行可编辑其<strong>源内容</strong>（共享，影响所有引用）或只移动该实例的<strong>播放时间</strong>。</p>
+      <div class="form-row">
+        <label class="inline-num">切片行 y <input type="number" id="rowYInput" class="num" min="0" step="1" value="0"></label>
+        <label class="inline-num">冻结源时刻 t <input type="number" id="freezeTInput" class="num" step="0.01" value="0"></label>
+      </div>
+      <div class="form-row wrap">
+        <button type="button" id="insertSegBtn" class="btn small">插入静止帧 + 慢放区</button>
+        <button type="button" id="editSourceBtn" class="btn small">编辑源内容（全部引用）</button>
+        <button type="button" id="moveInstanceBtn" class="btn small">移动该实例播放时间</button>
+        <button type="button" id="resetRowsBtn" class="btn small danger">重置逐行映射</button>
+      </div>
+      <canvas id="rowMapCanvas" width="384" height="160"></canvas>
+      <div class="hint" id="rowMapStatus">尚未启用逐行映射。</div>
+      <div class="corr-flags" id="rowMapAnomalies"></div>
+    </section>
   </aside>
 
   <!-- ===================== CENTER: result + correspondence ===================== -->
@@ -258,10 +279,10 @@
     <section class="card help-card">
       <h2>启动与验证</h2>
       <ol class="help-list">
-        <li>本界面由 <code>npm start</code> 启动的本地服务提供（默认 <code>http://127.0.0.1:8787/</code>）。</li>
+        <li>本界面由 <code>npm start</code> 启动的本地服务提供（默认 <code>http://127.0.0.1:8787/</code>），浏览器打开此地址即为时空切片图形入口，所有编辑与导出都在页面内完成。</li>
         <li>内置素材是带真实 PTS 的 120 帧 VFR 图像序列：3 个镜头、6 条带编号的移动色带与已知轨迹。</li>
-        <li>“运行内核核对”会执行逐像素溯源、色带轨迹、镜头策略、越界、实时延迟、缓存预算与导出复算共 10 组检查。</li>
-        <li>命令行：<code>npm run calib</code> 重建素材；<code>npm run verify</code> 核对；<code>npm run reproduce &lt;导出目录&gt;</code> 用 params.json 复算。</li>
+        <li>“运行内核核对”会执行逐像素溯源、色带轨迹、镜头策略、越界、实时延迟、缓存预算、拆分等价、逐行映射、调度器与导出复算共 17 组检查。</li>
+        <li>命令行仅作辅助：<code>npm run calib</code> 重建素材；<code>npm run verify</code> 核对；<code>npm run reproduce &lt;导出目录&gt;</code> 用 params.json 复算。</li>
       </ol>
     </section>
   </aside>

@@ -8,6 +8,7 @@
     "start": "node src/server/server.js",
     "dev": "node src/server/server.js",
     "calib": "node scripts/make-calib.mjs",
+    "golden": "node scripts/capture-golden.mjs",
     "verify": "node scripts/verify.mjs",
     "reproduce": "node scripts/reproduce.mjs",
     "selftest": "node scripts/verify.mjs --quick"

@@ -11,6 +11,11 @@ import {
   Timeline, renderFrameSync, renderOutputFrame,
   computeTimeMap, resolvePixelTime, makeParams, defaultField,
   LiveClock, estimateRequiredMaxT, KERNEL_VERSION, FLAG,
+  makeBaseSegment, normalizeSegments, buildRowMap, insertFreezeAndSlow,
+  editSourceContent, moveInstance, inferSourceEditPoint, rowCorrespondence,
+  sourceEditIdentity, rowMapIdentity, mapRowXToSourceTime, segmentAtX,
+  timeMapsFromRowMap, planFrame, FrameReadScheduler, runScheduledRead,
+  computeMapsForParams, mappingIdentityForParams,
 } from '../kernel/index.js';
 import { FrameStore, ArrayFrameStore } from '../media/framestore.js';
 import { ImageSequenceSource } from '../media/source.js';
@@ -391,7 +396,319 @@ export async function runAudit({ quick = false } = {}) {
     return `loads=${stats.loads} evictions=${stats.evictions} peakMB=${stats.peakMB} budget=10MB；与全量驻留参考逐像素一致 (diffs=0)`;
   });
 
-  // ------------------------------------------------------- 10. export + reproduce
+  // ------------------------------------------------- 10. component split preserves behavior
+  await asyncRecord('像素时间求值拆分：边界冻结行为与重构前逐像素一致（时间误差/采样颜色差）', async () => {
+    const goldenPath = path.join(WORKSPACE, 'media', 'golden', 'stress.json');
+    if (!existsSync(goldenPath)) throw new Error('缺少 golden 基线 media/golden/stress.json（运行 npm run golden）');
+    const golden = JSON.parse(readFileSync(goldenPath, 'utf8'));
+    const W = golden.width;
+    const H = golden.height;
+    const tl2 = new Timeline({ width: W, height: H, pts: golden.pts, shots: golden.shots });
+    const frames = golden.pts.map((_, i) => {
+      const data = new Uint8ClampedArray(W * H * 4);
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const o = (y * W + x) * 4;
+          data[o] = (x * 5 + i * 37) % 256;
+          data[o + 1] = (y * 7 + i * 53 + 20) % 256;
+          data[o + 2] = ((x + y) * 3 + i * 91 + 60) % 256;
+          data[o + 3] = 255;
+        }
+      }
+      return { width: W, height: H, data };
+    });
+    const store = new ArrayFrameStore(tl2, frames);
+    let maxTimeErr = 0;
+    let maxColorDiff = 0;
+    let flagMismatches = 0;
+    for (const c of golden.cases) {
+      const p = makeParams({
+        outWidth: W, outHeight: H, outputTime: c.params.outputTime,
+        field: golden.field, timeWindow: golden.timeWindow,
+        shotPolicy: c.params.shotPolicy, bandSec: 0.12, recon: c.params.recon, oob: c.params.oob,
+      });
+      // Split components are exercised through the legacy adapter path.
+      const maps = computeTimeMap(p, tl2);
+      const r = renderFrameSync(p, tl2, store);
+      for (let i = 0; i < c.timeMap.length; i++) {
+        maxTimeErr = Math.max(maxTimeErr, Math.abs(maps.timeMap[i] - c.timeMap[i]));
+        if (maps.flagsMap[i] !== c.flagsMap[i]) flagMismatches++;
+      }
+      for (let i = 0; i < c.pixels.length; i++) {
+        maxColorDiff = Math.max(maxColorDiff, Math.abs(r.image.data[i] - c.pixels[i]));
+      }
+    }
+    if (maxTimeErr > 1e-6) throw new Error(`源时间误差 ${maxTimeErr} 超过 1e-6`);
+    if (maxColorDiff > 0) throw new Error(`采样颜色差 ${maxColorDiff} 超过 0`);
+    if (flagMismatches > 0) throw new Error(`${flagMismatches} 个像素边界标记与重构前不一致`);
+    return `${golden.cases.length} 组非均匀帧距+越界用例：源时间误差 ${maxTimeErr.toExponential(1)}s，采样颜色差 ${maxColorDiff}，标记误差 0`;
+  });
+
+  // ------------------------------------------------- 11. row mapping: freeze / slow
+  await asyncRecord('逐行切片：静止帧使同一源帧对应多个屏幕时刻，慢放区拉伸源时间', async () => {
+    const W = 160;
+    const H = 90;
+    const win = { start: 0.5, end: 3.5 };
+    const rowY = 45;
+    const rowMap = buildRowMap({ H, win });
+    rowMap[rowY] = insertFreezeAndSlow(rowMap[rowY], win, {
+      freezeRange: [0.3, 0.45], slowRange: [0.55, 0.85], freezeSec: 1.25, slowScale: 0.5,
+    });
+    const params = makeParams({ outWidth: W, outHeight: H, outputTime: 0, field: defaultField(), timeWindow: win, shotPolicy: 'raw', bandSec: 0, recon: 'nearest', oob: 'clamp', mapping: 'rows', rowMap });
+    const maps = timeMapsFromRowMap(rowMap, params, tl);
+    // Freeze region: every column strictly inside [0.3,0.45] maps to the frozen instant.
+    const xa = Math.ceil(0.3 * (W - 1));
+    const xb = Math.floor(0.45 * (W - 1)) - 1;
+    const frozen = new Set();
+    for (let x = xa; x <= xb; x++) frozen.add(+maps.timeMap[rowY * W + x].toFixed(6));
+    if (frozen.size !== 1) throw new Error(`冻结区应映射到唯一源时刻，实际 ${frozen.size} 个`);
+    if (Math.abs([...frozen][0] - 1.25) > 1e-6) throw new Error(`冻结源时刻应为 1.25s，实际 ${[...frozen][0]}`);
+    // The same source frame index is selected by many columns.
+    const frames = new Set();
+    for (let x = xa; x <= xb; x++) frames.add(maps.frameMap[rowY * W + x]);
+    // Slow region: source time advances slower than column position -> slope less than normal region.
+    const slope = (x0, x1) => (maps.timeMap[rowY * W + x1] - maps.timeMap[rowY * W + x0]) / (x1 - x0);
+    const slowSlope = slope(Math.floor(0.56 * (W - 1)), Math.floor(0.84 * (W - 1)));
+    const normalSlope = slope(Math.floor(0.86 * (W - 1)), Math.floor(0.99 * (W - 1)));
+    if (!(slowSlope < normalSlope * 0.75)) throw new Error(`慢放区斜率 ${slowSlope} 未明显小于常规 ${normalSlope}`);
+    return `冻结区 ${xb - xa + 1} 列 → 唯一源时刻 1.25s（${frames.size} 个源帧）；慢放斜率 ${slowSlope.toFixed(4)} vs 常规 ${normalSlope.toFixed(4)}`;
+  });
+
+  // ------------------------------------------------- 12. shared edit vs instance move
+  record('点选编辑源内容影响全部引用；移动实例播放时间只改该实例', () => {
+    const win = { start: 0.5, end: 3.5 };
+    const H = 20;
+    let rows = buildRowMap({ H, win });
+    // Two rows share a source edit id; a third is independent.
+    rows[3] = { ...rows[3], segments: normalizeSegments([{ id: 'a', x0: 0, x1: 1, offsetSec: 2, spanSec: 1, phaseSec: 0, kind: 'normal', sourceEditId: 'shared' }], win) };
+    rows[7] = { ...rows[7], segments: normalizeSegments([{ id: 'b', x0: 0, x1: 1, offsetSec: 2, spanSec: 1, phaseSec: 0, kind: 'normal', sourceEditId: 'shared' }], win) };
+    rows[9] = { ...rows[9], segments: normalizeSegments([{ id: 'c', x0: 0, x1: 1, offsetSec: 1.5, spanSec: 1, phaseSec: 0, kind: 'normal', sourceEditId: 'own' }], win) };
+
+    const t3Before = mapRowXToSourceTime(rows[3], 0.5);
+    const t7Before = mapRowXToSourceTime(rows[7], 0.5);
+    const t9Before = mapRowXToSourceTime(rows[9], 0.5);
+
+    // Shared source edit -> both rows 3 and 7 move; row 9 untouched.
+    const edited = editSourceContent(rows, 'shared', { offsetSec: 2.5 });
+    const t3After = mapRowXToSourceTime(edited[3], 0.5);
+    const t7After = mapRowXToSourceTime(edited[7], 0.5);
+    const t9After = mapRowXToSourceTime(edited[9], 0.5);
+    if (Math.abs(t3After - t3Before) < 1e-6 || Math.abs(t7After - t7Before) < 1e-6) throw new Error('共享源内容编辑未影响所有引用');
+    if (Math.abs(t9After - t9Before) > 1e-12) throw new Error('共享源内容编辑错误地影响了无关行');
+    // Editing shared content advances the source-edit identity of every referencing row.
+    if (sourceEditIdentity(edited[3]) === sourceEditIdentity(rows[3])) throw new Error('共享编辑未改变源编辑身份');
+
+    // Instance move -> ONLY the moved row changes; the other sharer keeps shared content.
+    const moved = moveInstance(edited, 3, 'a', 0.4);
+    const m3 = mapRowXToSourceTime(moved[3], 0.5);
+    const m7 = mapRowXToSourceTime(moved[7], 0.5);
+    if (Math.abs(m3 - t3After) < 1e-6) throw new Error('移动实例未改变该实例播放时间');
+    if (Math.abs(m7 - t7After) > 1e-12) throw new Error('移动实例错误地影响了共享的其他引用');
+    // Source-edit identity (shared content only) is unchanged by a pure instance move.
+    if (sourceEditIdentity(moved[3]) !== sourceEditIdentity(edited[3])) throw new Error('实例移动错误地改变了源编辑身份');
+    return `共享编辑：行3/7 均移动、行9 不动；源编辑身份变化。实例移动：仅行3 移动，源编辑身份保持不变`;
+  });
+
+  // ------------------------------------------------- 12b. pixel-level propagation
+  await asyncRecord('导出上下行彩色条带：共享编辑传播到所有引用行，实例移动只改该行像素', async () => {
+    const W = 8, H = 6;
+    const pts = [0, 1, 2, 3, 4];
+    const frames = pts.map((p, i) => {
+      const data = new Uint8ClampedArray(W * H * 4);
+      const r = (i * 60) % 256, g = (i * 30 + 50) % 256, b = (i * 100 + 10) % 256;
+      for (let k = 0; k < W * H; k++) { data[k * 4] = r; data[k * 4 + 1] = g; data[k * 4 + 2] = b; data[k * 4 + 3] = 255; }
+      return { width: W, height: H, data, pts: p };
+    });
+    const t3 = new Timeline({ width: W, height: H, pts });
+    const store = new ArrayFrameStore(t3, frames);
+    const win = { start: 0, end: 4 };
+    const frameColor = (i) => [(i * 60) % 256, (i * 30 + 50) % 256, (i * 100 + 10) % 256];
+    const band = (id, edit, offsetSec) => ({ id, x0: 0, x1: 1, offsetSec, spanSec: 2, phaseSec: 0, kind: 'normal', sourceEditId: edit });
+    let rows = buildRowMap({ H, win });
+    rows[0] = { ...rows[0], segments: normalizeSegments([band('upper', 'band', 2)], win) };
+    rows[2] = { ...rows[2], segments: normalizeSegments([band('lower', 'band', 2)], win) };
+    rows[4] = { ...rows[4], segments: normalizeSegments([band('own', 'own', 2)], win) };
+    const params = (rowMap) => makeParams({
+      outWidth: W, outHeight: H, mapping: 'rows', rowMap,
+      timeWindow: win, shotPolicy: 'raw', recon: 'nearest', oob: 'clamp',
+    });
+    const px = (res, y, x = 3) => { const o = (y * W + x) * 4; return [res.image.data[o], res.image.data[o + 1], res.image.data[o + 2]]; };
+    const eq = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+
+    const before = await renderOutputFrame(params(rows), t3, store);
+    if (!eq(px(before, 0), frameColor(2)) || !eq(px(before, 2), frameColor(2)) || !eq(px(before, 4), frameColor(2))) {
+      throw new Error('基线行像素未等于源帧2颜色');
+    }
+
+    // Preview and export of the same map must be pixel-identical and share identity.
+    const preview = renderFrameSync(params(rows), t3, store);
+    if (preview.mappingIdentity !== before.mappingIdentity) throw new Error('预览与导出的映射身份不一致');
+    for (let k = 0; k < W * H * 4; k++) {
+      if (preview.image.data[k] !== before.image.data[k]) throw new Error('预览与导出像素不一致');
+    }
+
+    // Shared source edit -> both referencing rows change color; independent row does not.
+    const afterEdit = await renderOutputFrame(params(editSourceContent(rows, 'band', { offsetSec: 3 })), t3, store);
+    const upE = px(afterEdit, 0), loE = px(afterEdit, 2), ownE = px(afterEdit, 4);
+    if (eq(upE, frameColor(2))) throw new Error('共享编辑未改变上行像素');
+    if (eq(loE, frameColor(2))) throw new Error('共享编辑未改变下行像素');
+    if (!eq(upE, frameColor(3)) || !eq(loE, frameColor(3))) throw new Error('共享编辑后行像素未指向源帧3');
+    if (!eq(ownE, frameColor(2))) throw new Error('共享编辑错误地改变了无关行像素');
+
+    // Instance move -> only the moved row changes; the other sharer stays put.
+    const moved = moveInstance(editSourceContent(rows, 'band', { offsetSec: 3 }), 0, 'upper', 1);
+    const afterMove = await renderOutputFrame(params(moved), t3, store);
+    if (eq(px(afterMove, 0), upE)) throw new Error('实例移动未改变该行像素');
+    if (!eq(px(afterMove, 0), frameColor(4))) throw new Error('实例移动后上行像素未指向源帧4');
+    if (!eq(px(afterMove, 2), loE)) throw new Error('实例移动错误地改变了共享的其他行像素');
+    if (!eq(px(afterMove, 4), frameColor(2))) throw new Error('实例移动错误地改变了无关行像素');
+
+    return '上下两行共享编辑：行0/2 像素 帧2→帧3，无关行4 保持帧2；实例移动：仅行0 帧3→帧4，行2 保持帧3；预览/导出同身份同像素';
+  });
+
+  // ------------------------------------------------- 13. snapshot edit inference + anomalies
+  record('渲染快照禁止逆推唯一源编辑点；对应异常标出', () => {
+    const win = { start: 0.5, end: 3.5 };
+    const H = 16;
+    let rows = buildRowMap({ H, win });
+    // Live editing, single normal segment -> inference allowed and lists all refs.
+    const ok = inferSourceEditPoint(rows, 0.5, 2);
+    if (!ok.allowed) throw new Error(`单段常规行应允许唯一逆推，实际 ${ok.reason}`);
+    // A rendered snapshot forbids reverse inference outright.
+    const snap = inferSourceEditPoint(rows, 0.5, 2, { snapshotOnly: true });
+    if (snap.allowed) throw new Error('渲染快照不应允许逆推唯一源编辑点');
+    if (snap.reason !== 'snapshot-only') throw new Error(`快照拒绝原因异常 ${snap.reason}`);
+    // Insert a freeze -> refusal even in live mode (many columns -> one instant).
+    rows[2] = insertFreezeAndSlow(rows[2], win, { freezeRange: [0.3, 0.5], slowRange: [0.6, 0.8], freezeSec: 1.1, slowScale: 0.5 });
+    const frozen = inferSourceEditPoint(rows, 0.4, 2);
+    if (frozen.allowed) throw new Error('冻结行不应允许唯一逆推');
+    if (frozen.reason !== 'freeze-maps-many-columns') throw new Error(`冻结拒绝原因异常 ${frozen.reason}`);
+    // Shared content across rows is NOT ambiguity: it reports every reference.
+    let rows2 = buildRowMap({ H: 4, win });
+    rows2[0] = { ...rows2[0], segments: normalizeSegments([{ id: 'x', x0: 0, x1: 1, offsetSec: 2, spanSec: 1, phaseSec: 0, kind: 'normal', sourceEditId: 'dup' }], win) };
+    rows2[1] = { ...rows2[1], segments: normalizeSegments([{ id: 'y', x0: 0, x1: 1, offsetSec: 2, spanSec: 1, phaseSec: 0, kind: 'normal', sourceEditId: 'dup' }], win) };
+    const shared = inferSourceEditPoint(rows2, 0.5, 0);
+    if (!shared.allowed) throw new Error('共享编辑应在实时模式允许逆推并列出引用');
+    if (shared.referenceCount < 2) throw new Error(`共享编辑应列出全部引用，实际 ${shared.referenceCount}`);
+    // Correspondence anomalies: a deliberately stale row is flagged.
+    rows2[2].stale = true;
+    const anomalies = rowCorrespondence(rows2, tl, { shotPolicy: 'clamp', bandSec: 0.12, oob: 'clamp' });
+    if (!anomalies.some((a) => a.kind === 'stale' && a.y === 2)) throw new Error('陈旧行未在异常中标出');
+    return `实时唯一逆推允许（共享编辑列出 ${shared.referenceCount} 处引用）；快照一律拒绝；冻结拒绝；陈旧行异常已标出（${anomalies.length} 项）`;
+  });
+
+  // ------------------------------------------------- 14. offline scheduler stale drop
+  await asyncRecord('离线读帧调度器：移动切片时旧任务晚返回被丢弃并报告陈旧', async () => {
+    const scheduler = new FrameReadScheduler();
+    const committed = [];
+    const gen1 = scheduler.advance('identity-A');
+    // Start a read on generation 1 that will return late.
+    const lateTask = scheduler.schedule({ start: 0, end: 2 });
+    let releaseLate;
+    const latePromise = new Promise((res) => { releaseLate = res; });
+    const latePlan = {
+      range: { start: 0, end: 2 },
+      run: async () => { await latePromise; return 'OLD-FRAMES'; },
+      apply: (v) => committed.push({ gen: gen1, v }),
+    };
+    const lateRun = runScheduledRead(scheduler, latePlan);
+
+    // The slice moves: advance to generation 2 and commit a fresh read.
+    scheduler.advance('identity-B');
+    const fresh = await runScheduledRead(scheduler, {
+      range: { start: 1, end: 3 },
+      run: async () => 'NEW-FRAMES',
+      apply: (v) => committed.push({ gen: scheduler.generation, v }),
+    });
+    if (!fresh.committed || fresh.value !== 'NEW-FRAMES') throw new Error('新任务应正常提交');
+
+    // Now the old task returns late; it must be dropped, not committed.
+    releaseLate();
+    const lateResult = await lateRun;
+    if (lateResult.committed) throw new Error('旧代任务晚返回却被提交');
+    if (committed.some((c) => c.v === 'OLD-FRAMES')) throw new Error('陈旧帧污染了当前帧');
+    const stats = scheduler.getStats();
+    if (stats.staleDropped < 1) throw new Error('未统计陈旧丢弃');
+    // Identity is carried through tasks for cross-job equality.
+    const task = scheduler.schedule({ start: 0, end: 0 });
+    if (task.identity !== 'identity-B') throw new Error('任务未携带当前映射身份');
+    return `新代提交 1，旧代晚返回被丢弃 (staleDropped=${stats.staleDropped})，任务身份=${task.identity}`;
+  });
+
+  // ------------------------------------------------- 15. preview/export identity share
+  await asyncRecord('预览与导出同一像素请求：映射身份相同且源时刻一致（VFR 真实时间）', async () => {
+    const W = 96;
+    const H = 54;
+    const win = { start: gtA.t0, end: gtA.t1 };
+    const rowMap = buildRowMap({ H, win });
+    rowMap[20] = insertFreezeAndSlow(rowMap[20], win, { freezeRange: [0.3, 0.45], slowRange: [0.55, 0.8], freezeSec: win.start + 0.6, slowScale: 0.5 });
+    const base = makeParams({ outWidth: W, outHeight: H, outputTime: 0.25, timeWindow: win, shotPolicy: 'raw', bandSec: 0, recon: 'linear', oob: 'clamp', mapping: 'rows', rowMap });
+    // Preview path: renderer-side maps.
+    const previewMaps = computeMapsForParams(base, tl);
+    const previewId = mappingIdentityForParams(base);
+    // Export path: same params serialized through JSON (as params.json does) then reloaded.
+    const exported = JSON.parse(JSON.stringify(base));
+    const exportMaps = computeMapsForParams(exported, tl);
+    const exportId = mappingIdentityForParams(exported);
+    if (previewId !== exportId) throw new Error(`映射身份不一致 ${previewId} != ${exportId}`);
+    // Same pixel -> same source time; same frame selection must come from real PTS.
+    let maxDiff = 0;
+    for (let i = 0; i < previewMaps.timeMap.length; i++) maxDiff = Math.max(maxDiff, Math.abs(previewMaps.timeMap[i] - exportMaps.timeMap[i]));
+    if (maxDiff > 1e-9) throw new Error(`预览/导出源时刻最大差 ${maxDiff}`);
+    // VFR check: on a non-freeze row the selected source time must lie within the
+    // real PTS interval of the chosen neighbourhood (not round(t*fps)).
+    const probePts = tl.pts;
+    for (let x = 0; x < W; x += 7) {
+      const t = previewMaps.timeMap[13 * W + x];
+      const nb = tl.neighborhood(t);
+      if (!(t >= probePts[nb.i0] - 1e-9 && t <= probePts[nb.i1] + 1e-9)) throw new Error(`VFR 邻域不含真实源时刻 x=${x} t=${t}`);
+    }
+    // The plan used by the scheduler reads the same time map.
+    const plan = planFrame(rowMap, base, tl);
+    if (plan.identity !== previewId) throw new Error('调度计划身份与映射身份不一致');
+
+    // Scheduled preview path: the plan feeds the offline scheduler exactly as
+    // the browser does; the committed result must carry the plan's identity and
+    // identical pixels to the direct render.
+    const asyncFrames = Array.from(tl.pts).map((_, i) => {
+      const data = new Uint8ClampedArray(W * H * 4);
+      for (let k = 0; k < W * H; k++) {
+        data[k * 4] = (i * 37 + k) % 256;
+        data[k * 4 + 1] = (i * 53 + (k >> 3)) % 256;
+        data[k * 4 + 2] = (i * 91 + (k >> 5)) % 256;
+        data[k * 4 + 3] = 255;
+      }
+      return { width: W, height: H, data };
+    });
+    const asyncStore = new ArrayFrameStore(tl, asyncFrames);
+    // ArrayFrameStore.ensureIndices is a no-op (frames already resident); pin the
+    // plan's union range so the async path never reports a cold cache.
+    await asyncStore.ensureIndices(plan.unionRange.start, plan.unionRange.end);
+    const sched = new FrameReadScheduler();
+    sched.advance(plan.identity);
+    const committed = await runScheduledRead(sched, {
+      range: plan.unionRange,
+      meta: { outputTime: base.outputTime },
+      run: () => renderOutputFrame(base, tl, asyncStore, {}, plan),
+    });
+    if (!committed.committed) throw new Error(`调度预览未提交：${committed.reason}`);
+    if (committed.identity !== previewId) throw new Error('调度提交身份与映射身份不一致');
+    const direct = renderFrameSync(base, tl, asyncStore);
+    for (let k = 0; k < direct.image.data.length; k++) {
+      if (committed.value.image.data[k] !== direct.image.data[k]) throw new Error(`调度预览与直接渲染像素不一致 @${k}`);
+    }
+    // A generation advanced before commit must drop the render instead of painting it.
+    const sched2 = new FrameReadScheduler();
+    sched2.advance(plan.identity);
+    const stale = await runScheduledRead(sched2, {
+      range: plan.unionRange,
+      run: async () => { sched2.advance('newer-edit'); return renderOutputFrame(base, tl, asyncStore, {}, plan); },
+    });
+    if (stale.committed) throw new Error('映射已更新但旧调度渲染仍被提交');
+    return `身份 ${previewId} 预览=导出；源时刻最大差 ${maxDiff}；计划身份一致；调度预览已提交且像素一致；旧代被丢弃；VFR 邻域按真实 PTS`;
+  });
+
+  // ------------------------------------------------------- 16. export + reproduce
   await asyncRecord('导出真实动画 + params.json 可复算（MP4/GIF/PNG/ZIP）', async () => {
     const jobDir = path.join(OUT_DIR, 'verify-export');
     mkdirSync(jobDir, { recursive: true });

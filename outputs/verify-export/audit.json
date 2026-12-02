@@ -1,6 +1,6 @@
 {
-  "kernelVersion": "1.0.0",
-  "createdAt": "2026-12-02T06:46:20.185Z",
+  "kernelVersion": "2.0.0",
+  "createdAt": "2026-12-02T12:39:57.051Z",
   "frameCount": 4,
   "outFps": 10,
   "outDuration": 0.4,
@@ -12,8 +12,56 @@
   "bandSec": 0.12,
   "recon": "linear",
   "oob": "clamp",
+  "mapping": {
+    "mode": "field",
+    "identity": null
+  },
+  "units": [
+    {
+      "component": "fieldEval",
+      "consumes": [
+        "screenPixel",
+        "outputSeconds"
+      ],
+      "emits": "fieldCoordinate",
+      "boundary": "output pixel (x,y) inclusive [0,W-1]x[0,H-1]; v clamped/folded to [0,1] by overflow policy"
+    },
+    {
+      "component": "sourceTime",
+      "consumes": [
+        "fieldCoordinate"
+      ],
+      "emits": "sourceSeconds",
+      "boundary": "v normalized [0,1] mapped onto the requested window; shot band + out-of-range policies define edges"
+    },
+    {
+      "component": "rowMap",
+      "consumes": [
+        "screenPixel"
+      ],
+      "emits": "sourceSeconds",
+      "boundary": "x in [0,W-1] / y picks a row; outside all segments clamps to nearest segment edge"
+    },
+    {
+      "component": "decodeCache",
+      "consumes": [
+        "frameIndex"
+      ],
+      "emits": "rgbaFrame",
+      "boundary": "index clamped to [0,n-1]; cache pressure re-decodes, never truncates a requested range"
+    },
+    {
+      "component": "resampler",
+      "consumes": [
+        "sourceSeconds",
+        "frameIndex"
+      ],
+      "emits": "rgbaPixel",
+      "boundary": "neighbourhood from real PTS; nearest or time-weighted linear between bracketing frames"
+    }
+  ],
   "memoryBudgetMB": 64,
-  "renderMs": 349,
+  "renderMs": 337,
   "finalCacheStats": {
     "loads": 42,
     "cacheHits": 0,
@@ -43,6 +91,7 @@
         "cutClamp": 3240
       },
       "blackPixels": 0,
+      "mappingIdentity": null,
       "cache": {
         "loads": 42,
         "evictions": 0,
@@ -61,6 +110,7 @@
         "cutClamp": 3240
       },
       "blackPixels": 0,
+      "mappingIdentity": null,
       "cache": {
         "loads": 42,
         "evictions": 0,
@@ -79,6 +129,7 @@
         "cutClamp": 3240
       },
       "blackPixels": 0,
+      "mappingIdentity": null,
       "cache": {
         "loads": 42,
         "evictions": 0,
@@ -97,6 +148,7 @@
         "cutClamp": 3240
       },
       "blackPixels": 0,
+      "mappingIdentity": null,
       "cache": {
         "loads": 42,
         "evictions": 0,

@@ -13,8 +13,25 @@ import {
   estimateRequiredMaxT,
   KERNEL_VERSION,
   FLAG,
+  makeBaseSegment,
+  normalizeSegments,
+  buildRowMap,
+  insertFreezeAndSlow,
+  editSourceContent,
+  moveInstance,
+  inferSourceEditPoint,
+  rowCorrespondence,
+  sourceEditIdentity,
+  rowMapIdentity,
+  mapRowXToSourceTime,
+  segmentAtX,
+  querySourceTime,
+  FrameReadScheduler,
+  runScheduledRead,
+  planFrame,
 } from '/kernel/index.js';
 import { FrameStore } from '/framestore.js';
+import { serializeRowMap, paintRowMapCanvas } from '/rowmap-editor.js';
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -57,6 +74,11 @@ const state = {
   dirty: false,
   thumbToken: 0,
   lastTs: 0,
+  mapping: 'field',
+  rowMap: null,
+  selectedRow: 0,
+  editingSegment: null,
+  scheduler: new FrameReadScheduler(),
 };
 
 let diagBuffer = null;
@@ -254,6 +276,8 @@ function collectParams(T) {
     recon: state.recon,
     oob: state.oob,
     tileSize: 96,
+    mapping: state.mapping,
+    rowMap: state.mapping === 'rows' && state.rowMap ? serializeRowMap(state.rowMap).rows : null,
   };
 }
 
@@ -284,6 +308,8 @@ function applyOutputSize() {
     x: Math.min(state.cursor?.x ?? W >> 1, W - 1),
     y: Math.min(state.cursor?.y ?? H >> 1, H - 1),
   };
+  state.rowMap = null;
+  if (state.mapping === 'rows') ensureRowMap();
   state.dirty = true;
 }
 
@@ -498,21 +524,47 @@ async function renderCurrent() {
     setKernelStatus('error', '参数无效 — 见结果区');
     return;
   }
+  // Advance the read generation for this mapping version so any late-returning
+  // read from a previous mapping is dropped instead of corrupting the preview.
+  // The plan (pure) fixes the mapping identity and the source frames this frame
+  // needs; the scheduler (async) owns the actual read and decides commit/drop.
+  const plan = state.mapping === 'rows' && state.rowMap
+    ? planFrame(state.rowMap, params, state.timeline)
+    : null;
+  const identity = plan ? plan.identity : null;
+  state.scheduler.advance(identity);
+  const generation = state.scheduler.generation;
   setKernelStatus('busy', `内核逐像素采样 ${params.outWidth}×${params.outHeight} · T=${T.toFixed(2)}s`);
   const t0 = performance.now();
   try {
-    const r = await renderOutputFrame(params, state.timeline, state.store);
+    let r;
+    if (plan) {
+      // Offline read scheduler: pre-warm the plan's union range, tag the task
+      // with the mapping identity, and only commit if this generation is live.
+      const outcome = await runScheduledRead(state.scheduler, {
+        range: plan.unionRange,
+        meta: { outputTime: T },
+        run: () => renderOutputFrame(params, state.timeline, state.store, {}, plan),
+      });
+      if (!outcome.committed) return; // superseded by a newer mapping
+      r = outcome.value;
+    } else {
+      r = await renderOutputFrame(params, state.timeline, state.store);
+      if (generation !== state.scheduler.generation) return; // a newer mapping superseded this render
+    }
     state.currentResult = r;
     state.renderT = T;
     state.lastRenderedT = T;
     paintResult(r, params);
     updateProbe();
     updateCacheStats(r.cacheStats);
+    updateRowMapPanel();
     clearKernelError();
     const ms = Math.round(performance.now() - t0);
     setKernelStatus(
       'ok',
-      `内核 v${KERNEL_VERSION} · ${r.image.width}×${r.image.height} · ${ms}ms/帧 · t ${r.stats.minT.toFixed(2)}–${r.stats.maxT.toFixed(2)}s`,
+      `内核 v${KERNEL_VERSION} · ${r.image.width}×${r.image.height} · ${ms}ms/帧 · t ${r.stats.minT.toFixed(2)}–${r.stats.maxT.toFixed(2)}s`
+        + (r.mappingIdentity ? ` · map ${r.mappingIdentity}` : ''),
     );
   } catch (err) {
     console.error('[slice] render failed', err);
@@ -628,6 +680,15 @@ stage.addEventListener('pointermove', (e) => {
   const x = Math.max(0, Math.min(state.outWidth - 1, Math.floor(((e.clientX - rect.left) / rect.width) * state.outWidth)));
   const y = Math.max(0, Math.min(state.outHeight - 1, Math.floor(((e.clientY - rect.top) / rect.height) * state.outHeight)));
   state.cursor = { x, y };
+  if (state.mapping === 'rows') {
+    state.selectedRow = y;
+    const row = state.rowMap?.[Math.min(state.rowMap.length - 1, y)];
+    if (row) {
+      const idx = segmentAtX(row, state.outWidth > 1 ? x / (state.outWidth - 1) : 0);
+      state.editingSegment = row.segments[idx]?.id ?? null;
+    }
+    updateRowMapPanel();
+  }
   const tag = $('cursorTag');
   tag.hidden = false;
   tag.style.left = `${e.clientX - rect.left}px`;
@@ -714,22 +775,32 @@ function updateProbe() {
   }
   let r;
   try {
-    r = resolvePixelTime({
-      field: params.field,
-      x: c.x, y: c.y, W: state.outWidth, H: state.outHeight,
-      T: params.outputTime,
-      timeWindow: params.timeWindow,
-      timeline: state.timeline,
-      shotPolicy: params.shotPolicy,
-      bandSec: params.bandSec,
-      oob: params.oob,
-    });
+    if (params.mapping === 'rows' && state.rowMap) {
+      // Same row-map resolution the renderer uses; derive the frame from real PTS.
+      const row = state.rowMap[Math.min(state.rowMap.length - 1, c.y)];
+      const tRaw = mapRowXToSourceTime(row, state.outWidth > 1 ? c.x / (state.outWidth - 1) : 0);
+      const q = querySourceTime(tRaw, state.timeline, {
+        shotPolicy: params.shotPolicy, bandSec: params.bandSec, oob: params.oob,
+      });
+      r = { x: c.x, y: c.y, T: params.outputTime, v: null, ...q };
+    } else {
+      r = resolvePixelTime({
+        field: params.field,
+        x: c.x, y: c.y, W: state.outWidth, H: state.outHeight,
+        T: params.outputTime,
+        timeWindow: params.timeWindow,
+        timeline: state.timeline,
+        shotPolicy: params.shotPolicy,
+        bandSec: params.bandSec,
+        oob: params.oob,
+      });
+    }
   } catch (err) {
     console.warn('[probe]', err);
     return;
   }
   $('ciXY').textContent = `${c.x}, ${c.y}`;
-  $('ciV').textContent = r.v.toFixed(4);
+  $('ciV').textContent = r.v == null ? '逐行映射' : r.v.toFixed(4);
   $('ciTRaw').textContent = `${r.tRaw.toFixed(4)} s`;
   $('ciTUsed').textContent = `${r.tUsed.toFixed(4)} s`;
   const shot = state.timeline.shots[r.shotIndex];
@@ -870,6 +941,144 @@ function drawChart() {
   ctx.fillRect(padL + 62, H - 12, 10, 3);
   ctx.fillStyle = '#9aa7c2';
   ctx.fillText('tRaw', padL + 76, H - 8);
+}
+
+// ------------------------------------------------------------------ row mapping
+function winRange() {
+  return {
+    start: Number($('winStart').value) || 0,
+    end: Number($('winEnd').value) || (state.timeline ? state.timeline.pts[state.timeline.n - 1] : 1),
+  };
+}
+
+function ensureRowMap() {
+  if (state.rowMap) return state.rowMap;
+  if (!state.timeline) return null;
+  const win = winRange();
+  state.rowMap = buildRowMap({ H: state.outHeight, win });
+  return state.rowMap;
+}
+
+function updateRowMapPanel() {
+  const cv = $('rowMapCanvas');
+  if (!cv) return;
+  const statusEl = $('rowMapStatus');
+  const anomalyEl = $('rowMapAnomalies');
+  anomalyEl.replaceChildren();
+  if (state.mapping !== 'rows' || !state.rowMap) {
+    statusEl.textContent = '时间场模式：启用“逐行切片”后可插入静止帧与慢放区。';
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#0a0d15';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = '#6b7896';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('逐行映射未启用（当前使用连续时间场）', 14, cv.height / 2);
+    return;
+  }
+  const tl = state.timeline;
+  const tMin = tl ? tl.pts[0] : 0;
+  const tMax = tl ? tl.pts[tl.n - 1] : 1;
+  paintRowMapCanvas(cv, state.rowMap, tMin, tMax);
+
+  const win = winRange();
+  const identity = rowMapIdentity(state.rowMap);
+  const editIdentity = sourceEditIdentity(state.rowMap[Math.min(state.selectedRow, state.rowMap.length - 1)]);
+  const anomalies = tl ? rowCorrespondence(state.rowMap, tl, {
+    shotPolicy: state.shotPolicy, bandSec: state.bandSec, oob: state.oob,
+  }) : [];
+  statusEl.textContent =
+    `逐行切片启用 · 映射身份 ${identity} · 选中行 ${state.selectedRow} 源编辑身份 ${editIdentity}`;
+  for (const a of anomalies.slice(0, 8)) {
+    const chip = document.createElement('span');
+    chip.className = 'flag-chip on-cross';
+    chip.textContent = `行 ${a.y} · ${a.kind}`;
+    anomalyEl.appendChild(chip);
+  }
+  if (anomalies.length > 8) {
+    const more = document.createElement('span');
+    more.className = 'flag-chip';
+    more.textContent = `+${anomalies.length - 8} 项`;
+    anomalyEl.appendChild(more);
+  }
+  if (!anomalies.length) {
+    const ok = document.createElement('span');
+    ok.className = 'flag-chip';
+    ok.textContent = '逐行映射与源帧对应正常';
+    anomalyEl.appendChild(ok);
+  }
+}
+
+function selectMapping(mode) {
+  state.mapping = mode;
+  document.querySelectorAll('#mappingSeg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.mapping === mode));
+  if (mode === 'rows') ensureRowMap();
+  state.dirty = true;
+  updateRowMapPanel();
+}
+
+function onInsertFreezeSlow() {
+  if (!state.timeline) return;
+  ensureRowMap();
+  const win = winRange();
+  const y = Math.max(0, Math.min(state.rowMap.length - 1, Number($('rowYInput').value) | 0));
+  const freezeT = Number($('freezeTInput').value);
+  const row = state.rowMap[y];
+  // Insert a frozen strip on the left half and a 0.5x slow region on the right.
+  const updated = insertFreezeAndSlow(row, win, {
+    freezeRange: [0.3, 0.45],
+    slowRange: [0.55, 0.85],
+    freezeSec: Number.isFinite(freezeT) && freezeT !== 0 ? freezeT : (win.start + win.end) / 2,
+    slowScale: 0.5,
+  });
+  state.rowMap[y] = updated;
+  state.selectedRow = y;
+  state.editingSegment = updated.segments.find((s) => s.kind === 'freeze')?.id || null;
+  selectMapping('rows');
+  toast(`行 ${y} 插入静止帧 + 慢放区`, 'ok');
+}
+
+function onEditSource() {
+  if (state.mapping !== 'rows' || !state.rowMap) { toast('请先启用逐行切片', 'error'); return; }
+  const y = Math.max(0, Math.min(state.rowMap.length - 1, Number($('rowYInput').value) | 0));
+  const seg = state.rowMap[y].segments[Math.max(0, state.rowMap[y].segments.findIndex((s) => s.id === state.editingSegment))];
+  if (!seg) { toast('该行没有可编辑片段', 'error'); return; }
+  const before = rowMapIdentity(state.rowMap);
+  // Edit the SHARED source content: offset every reference to this edit id.
+  const win = winRange();
+  state.rowMap = editSourceContent(state.rowMap, seg.sourceEditId, {
+    offsetSec: (win.start + win.end) / 2 + 0.15,
+    spanSec: Math.max(0.01, (win.end - win.start) * 0.75),
+  });
+  state.selectedRow = y;
+  state.dirty = true;
+  updateRowMapPanel();
+  const refs = state.rowMap.reduce((n, r) => n + r.segments.filter((s) => s.sourceEditId === seg.sourceEditId).length, 0);
+  toast(`编辑源内容 ${seg.sourceEditId} · 影响 ${refs} 处引用`, 'ok');
+  void before;
+}
+
+function onMoveInstance() {
+  if (state.mapping !== 'rows' || !state.rowMap) { toast('请先启用逐行切片', 'error'); return; }
+  const y = Math.max(0, Math.min(state.rowMap.length - 1, Number($('rowYInput').value) | 0));
+  const target = state.rowMap[y].segments.find((s) => s.id === state.editingSegment)
+    || state.rowMap[y].segments[Math.min(1, state.rowMap[y].segments.length - 1)];
+  if (!target) { toast('该行没有可移动片段', 'error'); return; }
+  const nextPhase = (Number(target.phaseSec) || 0) + 0.2;
+  state.rowMap = moveInstance(state.rowMap, y, target.id, nextPhase);
+  state.selectedRow = y;
+  state.dirty = true;
+  updateRowMapPanel();
+  toast(`仅移动行 ${y} 实例 ${target.id} 的播放时间 → phase ${nextPhase.toFixed(2)}s`, 'ok');
+}
+
+function onResetRows() {
+  if (!state.timeline) return;
+  state.rowMap = buildRowMap({ H: state.outHeight, win: winRange() });
+  state.selectedRow = 0;
+  state.editingSegment = null;
+  state.dirty = true;
+  updateRowMapPanel();
+  toast('逐行映射已重置', 'ok');
 }
 
 function updateCacheStats(s) {
@@ -1042,6 +1251,18 @@ function bindUI() {
     });
   });
 
+  document.querySelectorAll('#mappingSeg .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => selectMapping(b.dataset.mapping));
+  });
+  $('insertSegBtn').addEventListener('click', onInsertFreezeSlow);
+  $('editSourceBtn').addEventListener('click', onEditSource);
+  $('moveInstanceBtn').addEventListener('click', onMoveInstance);
+  $('resetRowsBtn').addEventListener('click', onResetRows);
+  $('rowYInput').addEventListener('change', () => {
+    state.selectedRow = Math.max(0, Math.min((state.rowMap?.length ?? 1) - 1, Number($('rowYInput').value) | 0));
+    updateRowMapPanel();
+  });
+
   $('playBtn').addEventListener('click', () => {
     if (!state.timeline) return;
     setPlaying(!state.playing);
@@ -1172,7 +1393,7 @@ async function onVerify() {
   $('verifySummary').replaceChildren();
   const pill = document.createElement('div');
   pill.className = 'verify-pill';
-  pill.textContent = '内核核对进行中（10 组检查，含色带轨迹与导出复算）…';
+  pill.textContent = '内核核对进行中（17 组检查，含拆分等价、逐行映射与导出复算）…';
   $('verifySummary').appendChild(pill);
   try {
     const resp = await fetch('/api/verify', { method: 'POST' });

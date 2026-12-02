@@ -59,3 +59,25 @@ export function fnv1a(str) {
   }
   return h >>> 0;
 }
+
+/** Deterministic key-sorted JSON, used for stable content hashing. */
+export function stableStringify(value) {
+  const seen = new WeakSet();
+  const walk = (v) => {
+    if (v && typeof v === 'object') {
+      if (seen.has(v)) return '"[cycle]"';
+      seen.add(v);
+      if (Array.isArray(v)) return `[${v.map(walk).join(',')}]`;
+      const keys = Object.keys(v).sort();
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${walk(v[k])}`).join(',')}}`;
+    }
+    if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'null';
+    return JSON.stringify(v ?? null);
+  };
+  return walk(value);
+}
+
+/** Short stable content hash (hex) for mapping identities. */
+export function contentHash(value) {
+  return (fnv1a(stableStringify(value)) >>> 0).toString(16).padStart(8, '0');
+}

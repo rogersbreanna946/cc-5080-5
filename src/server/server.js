@@ -302,7 +302,7 @@ const server = http.createServer(async (req, res) => {
     // API
     if (p.startsWith('/api/')) {
       if (p === '/api/health' && req.method === 'GET') {
-        return json(res, 200, { ok: true, kernel: '1.0.0', ffmpeg: existsSync(FFMPEG_BIN), sources: sources.size, time: new Date().toISOString() });
+        return json(res, 200, { ok: true, kernel: '2.0.0', ffmpeg: existsSync(FFMPEG_BIN), sources: sources.size, time: new Date().toISOString() });
       }
       if (p === '/api/sources' && req.method === 'GET') {
         const list = [];
@@ -367,10 +367,14 @@ const server = http.createServer(async (req, res) => {
     // Static: kernel modules (isomorphic, no Node deps)
     if (p.startsWith('/kernel/')) {
       const rel = p.slice('/kernel/'.length);
-      if (!/^[A-Za-z0-9_.-]+\.js$/.test(rel)) { res.writeHead(403); return res.end('forbidden'); }
-      return serveFile(res, path.join(KERNEL_DIR, rel));
+      // Allow one level of subdirectory (spacetime/*.js) in addition to root modules.
+      if (!/^(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+\.js$/.test(rel)) { res.writeHead(403); return res.end('forbidden'); }
+      const file = safeJoin(KERNEL_DIR, rel);
+      if (!file) { res.writeHead(400); return res.end('bad path'); }
+      return serveFile(res, file);
     }
     if (p === '/framestore.js') return serveFile(res, path.join(MEDIA_DIR, 'framestore.js'));
+    if (p === '/rowmap-editor.js') return serveFile(res, path.join(WEB_DIR, 'rowmap-editor.js'));
 
     // Web app
     if (p === '/' || p === '/index.html') return serveFile(res, path.join(WEB_DIR, 'index.html'));

@@ -7,10 +7,14 @@ import path from 'node:path';
 import { PNG } from 'pngjs';
 import gifenc from 'gifenc';
 import {
-  renderOutputFrame, computeTimeMap, resolvePixelTime, colorizeTimeMap, KERNEL_VERSION,
+  renderOutputFrame, computeTimeMap, computeMapsForParams, resolvePixelTime, colorizeTimeMap,
+  KERNEL_VERSION, mappingIdentityForParams, describeUnits, mapRowXToSourceTime as rowMapXToSourceTime,
 } from '../kernel/index.js';
 import { encodeMp4, encodeWebm } from './ffmpeg.js';
 import { writeZip, crc32 } from './zip.js';
+import { decodePaintDataUrl, encodePaintPng } from './paint-codec.js';
+
+const rowApi = { mapRowXToSourceTime: rowMapXToSourceTime };
 
 const { GIFEncoder, quantize, applyPalette } = gifenc;
 
@@ -22,13 +26,7 @@ export function encodePngBuffer(rgba, width, height) {
 
 /** Decode a browser-supplied paint data URL (image/png) into a grayscale Float32 field. */
 export function paintFromDataUrl(dataUrl) {
-  const m = /^data:image\/(\w+);base64,(.+)$/.exec(dataUrl || '');
-  if (!m) throw new Error('手绘场数据格式无效（需要 dataURL）');
-  const buf = Buffer.from(m[2], 'base64');
-  const png = PNG.sync.read(buf);
-  const data = new Float32Array(png.width * png.height);
-  for (let i = 0; i < data.length; i++) data[i] = png.data[i * 4] / 255; // red channel = painted value
-  return { width: png.width, height: png.height, data };
+  return decodePaintDataUrl(dataUrl);
 }
 
 /**
@@ -70,6 +68,20 @@ function buildProbeCsv(params, timeline) {
   const W = params.outWidth;
   const H = params.outHeight;
   const lines = ['x,y,v,tRaw,tUsed,shot,frame,flags,boundary'];
+  if (params.mapping === 'rows' && Array.isArray(params.rowMap)) {
+    // Row-mapped probe: same per-pixel time array the renderer samples.
+    const maps = computeMapsForParams(params, timeline);
+    const { mapRowXToSourceTime } = rowApi;
+    for (let y = 0; y < H; y++) {
+      const row = params.rowMap[Math.min(params.rowMap.length - 1, y)];
+      for (let x = 0; x < W; x++) {
+        const p = y * W + x;
+        const tRaw = mapRowXToSourceTime(row, W > 1 ? x / (W - 1) : 0);
+        lines.push([x, y, '', tRaw.toFixed(6), maps.timeMap[p].toFixed(6), maps.frameMap[p], maps.frameMap[p], maps.flagsMap[p], 'rowmap'].join(','));
+      }
+    }
+    return lines.join('\n');
+  }
   // One row per output pixel: the same resolvePixelTime the kernel's
   // computeTimeMap evaluates (and the renderer samples) for frame T=0.
   for (let y = 0; y < H; y++) {
@@ -113,13 +125,8 @@ export async function exportAnimation({ source, params, jobDir, options = {}, on
   let paintFile = null;
   if (params.field?.paint) {
     const paint = params.field.paint;
-    const ppng = new PNG({ width: paint.width, height: paint.height });
-    for (let i = 0; i < paint.data.length; i++) {
-      const v = Math.round(Math.max(0, Math.min(1, paint.data[i])) * 255);
-      ppng.data[i * 4] = v; ppng.data[i * 4 + 1] = v; ppng.data[i * 4 + 2] = v; ppng.data[i * 4 + 3] = 255;
-    }
     paintFile = 'field-paint.png';
-    writeFileSync(path.join(jobDir, paintFile), PNG.sync.write(ppng));
+    writeFileSync(path.join(jobDir, paintFile), encodePaintPng(paint));
   }
 
   const store = source.createStore({ maxBytes });
@@ -150,6 +157,7 @@ export async function exportAnimation({ source, params, jobDir, options = {}, on
       timeRange: [Number(result.stats.minT.toFixed(4)), Number(result.stats.maxT.toFixed(4))],
       flags: result.stats.flagCounts,
       blackPixels: result.stats.blackPixels,
+      mappingIdentity: result.mappingIdentity || null,
       cache: result.cacheStats ? { loads: result.cacheStats.loads, evictions: result.cacheStats.evictions, residentMB: result.cacheStats.residentMB, peakMB: result.cacheStats.peakMB } : null,
     });
 
@@ -161,7 +169,7 @@ export async function exportAnimation({ source, params, jobDir, options = {}, on
   }
 
   // Diagnostic time map for T=0 (same array the renderer sampled).
-  const maps0 = computeTimeMap({ ...params, outputTime: 0 }, timeline);
+  const maps0 = computeMapsForParams({ ...params, outputTime: 0 }, timeline);
   const diag = new Uint8ClampedArray(params.outWidth * params.outHeight * 4);
   colorizeTimeMap(maps0.timeMap, maps0.stats.minT, maps0.stats.maxT, diag);
   writeFileSync(path.join(jobDir, 'time-map-t0.png'), encodePngBuffer(diag, params.outWidth, params.outHeight));
@@ -169,6 +177,7 @@ export async function exportAnimation({ source, params, jobDir, options = {}, on
   // Dense per-pixel source-time probe (CSV) for the first output frame.
   writeFileSync(path.join(jobDir, 'pixel-times-t0.csv'), buildProbeCsv(params, timeline));
 
+  const mappingIdentity = mappingIdentityForParams(params);
   const paramsOut = {
     format: 'spacetime-slice-params',
     kernelVersion: KERNEL_VERSION,
@@ -179,6 +188,8 @@ export async function exportAnimation({ source, params, jobDir, options = {}, on
       sourceDir: source.dir,
       timeline: timeline.describe(),
     },
+    mapping: { mode: params.mapping || 'field', identity: mappingIdentity },
+    units: describeUnits(),
     output: { width: params.outWidth, height: params.outHeight, fps: outFps, durationSec: outDuration, frames: frameCount },
     params: serializableParams(params, paintFile),
     reproduction: {
@@ -197,11 +208,15 @@ export async function exportAnimation({ source, params, jobDir, options = {}, on
     bandSec: params.bandSec,
     recon: params.recon,
     oob: params.oob,
+    mapping: { mode: params.mapping || 'field', identity: mappingIdentity },
+    units: describeUnits(),
     memoryBudgetMB: +(maxBytes / 1048576).toFixed(1),
     renderMs: Date.now() - t0,
     finalCacheStats: store.getStats(),
     frames: frameAudits,
-    consistency: 'time-map-t0.png 与 pixel-times-t0.csv 均来自 computeTimeMap/resolvePixelTime，即渲染像素使用的同一时间坐标。',
+    consistency: mappingIdentity
+      ? '每一帧的 mappingIdentity 来自行映射内容哈希；预览与导出对同一映射派生出同一身份，time-map-t0.png 与 pixel-times-t0.csv 来自同一时间数组。'
+      : 'time-map-t0.png 与 pixel-times-t0.csv 均来自 computeTimeMap/resolvePixelTime，即渲染像素使用的同一时间坐标。',
   };
   writeFileSync(path.join(jobDir, 'audit.json'), JSON.stringify(audit, null, 2));
 

@@ -32,13 +32,17 @@ if (!sourceDir || !existsSync(path.join(sourceDir, 'timeline.json'))) {
   process.exit(2);
 }
 
-// Restore painted field from field-paint.png.
-if (p.field?.paint?.file) {
-  const paintPath = path.join(jobDir, p.field.paint.file);
-  const png = PNG.sync.read(readFileSync(paintPath));
-  const data = new Float32Array(png.width * png.height);
-  for (let i = 0; i < data.length; i++) data[i] = png.data[i * 4] / 255;
-  p.field.paint = { width: png.width, height: png.height, data };
+// Restore painted field from field-paint.png (either field or row-map paint).
+import { decodePaintPng } from '../src/media/paint-codec.js';
+function restorePaint(obj) {
+  if (obj?.paint?.file) {
+    const pngBuf = readFileSync(path.join(jobDir, obj.paint.file));
+    obj.paint = decodePaintPng(pngBuf);
+  }
+}
+if (p.field?.paint?.file) restorePaint(p.field);
+for (const row of p.rowMap?.rows || []) {
+  for (const seg of row.segments || []) restorePaint(seg);
 }
 
 const source = await new ImageSequenceSource(sourceDir).load();
