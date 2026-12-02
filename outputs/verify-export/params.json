@@ -1,0 +1,101 @@
+{
+  "format": "spacetime-slice-params",
+  "kernelVersion": "1.0.0",
+  "createdAt": "2026-12-02T06:46:20.184Z",
+  "source": {
+    "id": "custom",
+    "dir": "calibration",
+    "sourceDir": "/workspace/media/calibration",
+    "timeline": {
+      "n": 120,
+      "width": 640,
+      "height": 360,
+      "vfr": true,
+      "fpsNominal": null,
+      "timeRange": [
+        0,
+        8.555412
+      ],
+      "avgInterval": 0.07189421848739497,
+      "shots": [
+        {
+          "id": "A",
+          "name": "SHOT A",
+          "first": 0,
+          "last": 39,
+          "t0": 0,
+          "t1": 3.005403
+        },
+        {
+          "id": "B",
+          "name": "SHOT B",
+          "first": 40,
+          "last": 79,
+          "t0": 3.09713,
+          "t1": 5.104781
+        },
+        {
+          "id": "C",
+          "name": "SHOT C",
+          "first": 80,
+          "last": 119,
+          "t0": 5.140628,
+          "t1": 8.555412
+        }
+      ],
+      "cuts": [
+        {
+          "time": 3.09713,
+          "shotA": "A",
+          "shotB": "B",
+          "frameA": 39,
+          "frameB": 40
+        },
+        {
+          "time": 5.140628,
+          "shotA": "B",
+          "shotB": "C",
+          "frameA": 79,
+          "frameB": 80
+        }
+      ]
+    }
+  },
+  "output": {
+    "width": 320,
+    "height": 180,
+    "fps": 10,
+    "durationSec": 0.4,
+    "frames": 4
+  },
+  "params": {
+    "outWidth": 320,
+    "outHeight": 180,
+    "outputTime": 0,
+    "outFps": 10,
+    "outDuration": 0.4,
+    "field": {
+      "type": "horizontal",
+      "angleDeg": 0,
+      "shape": "smooth",
+      "overflow": "wrap",
+      "motion": {
+        "mode": "linear",
+        "speed": 0.8
+      }
+    },
+    "timeWindow": {
+      "start": 0,
+      "end": 3.005402797760825
+    },
+    "shotPolicy": "clamp",
+    "bandSec": 0.12,
+    "recon": "linear",
+    "oob": "clamp",
+    "tileSize": 96
+  },
+  "reproduction": {
+    "command": "npm run reproduce -- <params.json>",
+    "note": "params.json 内嵌完整字段参数；若含 field.paint.file，需与 field-paint.png 同目录；源时间线见 source.timeline。"
+  }
+}

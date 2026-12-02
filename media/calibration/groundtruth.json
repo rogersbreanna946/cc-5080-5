@@ -1,0 +1,313 @@
+{
+  "generator": "src/media/calibration.js",
+  "width": 640,
+  "height": 360,
+  "timeConvention": "PTS seconds; band y evaluated at tau = pts - shot.t0",
+  "shots": [
+    {
+      "id": "A",
+      "name": "SHOT A",
+      "first": 0,
+      "last": 39,
+      "t0": 0,
+      "t1": 3.005402797760825,
+      "bands": [
+        {
+          "number": 1,
+          "color": [
+            255,
+            69,
+            58
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 58,
+            "vy": 6
+          }
+        },
+        {
+          "number": 2,
+          "color": [
+            255,
+            159,
+            10
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 108,
+            "vy": 9
+          }
+        },
+        {
+          "number": 3,
+          "color": [
+            255,
+            214,
+            10
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 158,
+            "vy": 5
+          }
+        },
+        {
+          "number": 4,
+          "color": [
+            48,
+            209,
+            88
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "sine",
+            "y0": 208,
+            "amp": 8,
+            "freq": 0.5555555555555556,
+            "phase": 0
+          }
+        },
+        {
+          "number": 5,
+          "color": [
+            100,
+            210,
+            255
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 258,
+            "vy": 7
+          }
+        },
+        {
+          "number": 6,
+          "color": [
+            10,
+            132,
+            255
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 300,
+            "vy": 8
+          }
+        }
+      ],
+      "marker": {
+        "color": [
+          255,
+          0,
+          255
+        ],
+        "r": 9,
+        "traj": {
+          "kind": "lissajousA"
+        }
+      }
+    },
+    {
+      "id": "B",
+      "name": "SHOT B",
+      "first": 40,
+      "last": 79,
+      "t0": 3.097130287130896,
+      "t1": 5.104781015207011,
+      "bands": [
+        {
+          "number": 1,
+          "color": [
+            191,
+            90,
+            242
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 70,
+            "vy": -8
+          }
+        },
+        {
+          "number": 2,
+          "color": [
+            255,
+            55,
+            95
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 130,
+            "vy": -11
+          }
+        },
+        {
+          "number": 3,
+          "color": [
+            255,
+            214,
+            10
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "sine",
+            "y0": 190,
+            "amp": 10,
+            "freq": 0.6666666666666666,
+            "phase": 1
+          }
+        },
+        {
+          "number": 4,
+          "color": [
+            48,
+            209,
+            88
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 250,
+            "vy": -7
+          }
+        },
+        {
+          "number": 5,
+          "color": [
+            0,
+            199,
+            190
+          ],
+          "h": 22,
+          "traj": {
+            "kind": "linear",
+            "y0": 310,
+            "vy": -6
+          }
+        }
+      ],
+      "marker": {
+        "color": [
+          0,
+          255,
+          220
+        ],
+        "r": 9,
+        "traj": {
+          "kind": "lissajousB"
+        }
+      }
+    },
+    {
+      "id": "C",
+      "name": "SHOT C",
+      "first": 80,
+      "last": 119,
+      "t0": 5.140628291842698,
+      "t1": 8.555412030938221,
+      "bands": [
+        {
+          "number": 1,
+          "color": [
+            255,
+            69,
+            58
+          ],
+          "h": 24,
+          "traj": {
+            "kind": "linear",
+            "y0": 56,
+            "vy": 10
+          }
+        },
+        {
+          "number": 2,
+          "color": [
+            255,
+            159,
+            10
+          ],
+          "h": 24,
+          "traj": {
+            "kind": "linear",
+            "y0": 106,
+            "vy": -12
+          }
+        },
+        {
+          "number": 3,
+          "color": [
+            255,
+            214,
+            10
+          ],
+          "h": 24,
+          "traj": {
+            "kind": "linear",
+            "y0": 156,
+            "vy": 8
+          }
+        },
+        {
+          "number": 4,
+          "color": [
+            48,
+            209,
+            88
+          ],
+          "h": 24,
+          "traj": {
+            "kind": "linear",
+            "y0": 206,
+            "vy": -10
+          }
+        },
+        {
+          "number": 5,
+          "color": [
+            100,
+            210,
+            255
+          ],
+          "h": 24,
+          "traj": {
+            "kind": "linear",
+            "y0": 256,
+            "vy": 12
+          }
+        },
+        {
+          "number": 6,
+          "color": [
+            191,
+            90,
+            242
+          ],
+          "h": 24,
+          "traj": {
+            "kind": "linear",
+            "y0": 306,
+            "vy": -8
+          }
+        }
+      ],
+      "marker": {
+        "color": [
+          255,
+          255,
+          0
+        ],
+        "r": 9,
+        "traj": {
+          "kind": "lissajousC"
+        }
+      }
+    }
+  ]
+}

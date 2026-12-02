@@ -1,0 +1,109 @@
+{
+  "kernelVersion": "1.0.0",
+  "createdAt": "2026-12-02T06:46:20.185Z",
+  "frameCount": 4,
+  "outFps": 10,
+  "outDuration": 0.4,
+  "requestedWindow": {
+    "start": 0,
+    "end": 3.005402797760825
+  },
+  "shotPolicy": "clamp",
+  "bandSec": 0.12,
+  "recon": "linear",
+  "oob": "clamp",
+  "memoryBudgetMB": 64,
+  "renderMs": 349,
+  "finalCacheStats": {
+    "loads": 42,
+    "cacheHits": 0,
+    "frameAccesses": 0,
+    "evictions": 0,
+    "bytes": 38707200,
+    "peakBytes": 38707200,
+    "budgetOverruns": 0,
+    "residentFrames": 42,
+    "pinnedFrames": 0,
+    "maxBytes": 67108864,
+    "maxFrames": 600,
+    "residentBytes": 38707200,
+    "residentMB": 36.91,
+    "peakMB": 36.91,
+    "budgetMB": 64
+  },
+  "frames": [
+    {
+      "frame": 0,
+      "outputTime": 0,
+      "timeRange": [
+        0,
+        3.0971
+      ],
+      "flags": {
+        "cutClamp": 3240
+      },
+      "blackPixels": 0,
+      "cache": {
+        "loads": 42,
+        "evictions": 0,
+        "residentMB": 36.91,
+        "peakMB": 36.91
+      }
+    },
+    {
+      "frame": 1,
+      "outputTime": 0.1,
+      "timeRange": [
+        0,
+        3.0971
+      ],
+      "flags": {
+        "cutClamp": 3240
+      },
+      "blackPixels": 0,
+      "cache": {
+        "loads": 42,
+        "evictions": 0,
+        "residentMB": 36.91,
+        "peakMB": 36.91
+      }
+    },
+    {
+      "frame": 2,
+      "outputTime": 0.2,
+      "timeRange": [
+        0,
+        3.0971
+      ],
+      "flags": {
+        "cutClamp": 3240
+      },
+      "blackPixels": 0,
+      "cache": {
+        "loads": 42,
+        "evictions": 0,
+        "residentMB": 36.91,
+        "peakMB": 36.91
+      }
+    },
+    {
+      "frame": 3,
+      "outputTime": 0.3,
+      "timeRange": [
+        0,
+        3.0971
+      ],
+      "flags": {
+        "cutClamp": 3240
+      },
+      "blackPixels": 0,
+      "cache": {
+        "loads": 42,
+        "evictions": 0,
+        "residentMB": 36.91,
+        "peakMB": 36.91
+      }
+    }
+  ],
+  "consistency": "time-map-t0.png 与 pixel-times-t0.csv 均来自 computeTimeMap/resolvePixelTime，即渲染像素使用的同一时间坐标。"
+}

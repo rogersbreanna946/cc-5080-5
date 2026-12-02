@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>时空切片动画器 · Spacetime Slice Animator</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">◳</div>
+    <div class="brand-text">
+      <h1>时空切片动画器</h1>
+      <span class="sub">Spacetime Time-Slice Animator · 逐像素真实源时刻采样内核</span>
+    </div>
+  </div>
+  <div class="top-actions">
+    <select id="sourceSelect" class="select" title="源素材"></select>
+    <button id="uploadBtn" class="btn">＋ 上传素材</button>
+    <input type="file" id="uploadInput" hidden multiple accept="video/*,image/*,.json">
+    <button id="verifyBtn" class="btn ghost">运行内核核对</button>
+    <a id="reportLink" class="btn ghost" href="/outputs/verify-report.json" target="_blank" rel="noopener" hidden>核对报告</a>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- ===================== LEFT: field + mapping ===================== -->
+  <aside class="col left-col">
+    <section class="card">
+      <h2>① 时间场编辑</h2>
+      <div class="seg" id="fieldTypeSeg">
+        <button type="button" data-type="horizontal" class="seg-btn active">水平扫描</button>
+        <button type="button" data-type="radial" class="seg-btn">径向</button>
+        <button type="button" data-type="custom" class="seg-btn">手绘场</button>
+      </div>
+
+      <div class="ctl" id="ctlHorizontal">
+        <label class="slider-label">方向角 <span class="val" id="angleVal">0°</span>
+          <input type="range" id="angleRange" min="-180" max="180" value="0">
+        </label>
+        <label class="chk"><input type="checkbox" id="invertChk"> 反转场（时间反向）</label>
+      </div>
+
+      <div class="ctl" id="ctlRadial" hidden>
+        <label class="slider-label">中心 X <span class="val" id="cxVal">0.50</span>
+          <input type="range" id="cxRange" min="0" max="1" step="0.01" value="0.5"></label>
+        <label class="slider-label">中心 Y <span class="val" id="cyVal">0.50</span>
+          <input type="range" id="cyRange" min="0" max="1" step="0.01" value="0.5"></label>
+        <label class="slider-label">半径增益 <span class="val" id="rgVal">1.00</span>
+          <input type="range" id="rgRange" min="0.3" max="2" step="0.05" value="1"></label>
+      </div>
+
+      <div class="ctl">
+        <label>塑形曲线
+          <select id="shapeSelect" class="select">
+            <option value="linear">线性（时间匀速）</option>
+            <option value="smooth">平滑 smoothstep（延展）</option>
+            <option value="gamma">Gamma（非线性延展）</option>
+          </select>
+        </label>
+        <label class="slider-label" id="gammaRow" hidden>Gamma 值 <span class="val" id="gammaVal">1.00</span>
+          <input type="range" id="gammaRange" min="0.2" max="3" step="0.05" value="1"></label>
+        <label>越界折叠
+          <select id="overflowSelect" class="select">
+            <option value="wrap" selected>循环 wrap（扫描动画）</option>
+            <option value="clamp">钳位 clamp（边缘保持）</option>
+            <option value="mirror">镜像 mirror（往返）</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="ctl">
+        <label>场随输出时间运动
+          <select id="motionSelect" class="select">
+            <option value="none">静止</option>
+            <option value="linear" selected>匀速扫描</option>
+            <option value="sine">正弦摆动</option>
+            <option value="pingpong">三角往返</option>
+          </select>
+        </label>
+        <label class="slider-label" id="speedRow">扫描速度（场单位/秒）<span class="val" id="speedVal">0.167</span>
+          <input type="range" id="speedRange" min="-1" max="1" step="0.005" value="0.167"></label>
+        <label class="slider-label" id="ampRow" hidden>振幅 <span class="val" id="ampVal">0.25</span>
+          <input type="range" id="ampRange" min="0" max="1" step="0.01" value="0.25"></label>
+        <label class="slider-label" id="freqRow" hidden>频率 Hz <span class="val" id="freqVal">0.50</span>
+          <input type="range" id="freqRange" min="0.05" max="4" step="0.05" value="0.5"></label>
+        <label class="slider-label" id="phaseRow" hidden>相位 <span class="val" id="phaseVal">0.00</span>
+          <input type="range" id="phaseRange" min="0" max="6.28" step="0.05" value="0"></label>
+      </div>
+
+      <div class="ctl" id="paintCtl" hidden>
+        <div class="paint-wrap">
+          <canvas id="fieldCanvas" width="384" height="216"></canvas>
+          <div class="brush-cursor" id="brushCursor"></div>
+        </div>
+        <div class="paint-tools">
+          <label class="slider-label">笔刷大小 <span class="val" id="brushSizeVal">18</span>
+            <input type="range" id="brushSize" min="2" max="60" value="18"></label>
+          <label class="slider-label">笔刷时间值 <span class="val" id="brushValueVal">1.00</span>
+            <input type="range" id="brushValue" min="0" max="1" step="0.05" value="1"></label>
+          <label class="chk"><input type="checkbox" id="softBrush" checked> 软边笔刷</label>
+        </div>
+        <div class="paint-presets">
+          <button type="button" class="btn small" data-paint="h">水平渐变</button>
+          <button type="button" class="btn small" data-paint="v">垂直渐变</button>
+          <button type="button" class="btn small" data-paint="r">径向场</button>
+          <button type="button" class="btn small" data-paint="w">时间波纹</button>
+          <button type="button" class="btn small danger" data-paint="clear">清除</button>
+        </div>
+        <p class="hint">在画布上拖动绘制连续时间场：暗=窗口起点，亮=终点。落笔即切换到“手绘场”并由内核重新取样。</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>② 时间窗口与镜头边界</h2>
+      <div class="form-row">
+        <label class="inline-num">t0 <input type="number" id="winStart" class="num" step="0.01" value="0"></label>
+        <label class="inline-num">t1 <input type="number" id="winEnd" class="num" step="0.01" value="8.555"></label>
+        <button type="button" id="winFullBtn" class="btn small">全范围</button>
+      </div>
+      <p class="hint" id="winRangeInfo"></p>
+
+      <div class="seg seg-col" id="shotPolicySeg">
+        <button type="button" data-policy="raw" class="seg-btn">直接取样<small>不处理跨镜头</small></button>
+        <button type="button" data-policy="clamp" class="seg-btn active">边界钳位<small>切点冻结缝</small></button>
+        <button type="button" data-policy="monotone" class="seg-btn">单调过渡<small>单调平滑重映射</small></button>
+      </div>
+      <p class="hint" id="policyHint"></p>
+
+      <label class="slider-label">边界过渡带宽（源秒，单侧）<span class="val" id="bandVal">0.18</span>
+        <input type="range" id="bandRange" min="0" max="1" step="0.01" value="0.18"></label>
+
+      <label>帧间重建（VFR 按呈现时间找邻域）
+        <select id="reconSelect" class="select">
+          <option value="linear">时间加权线性混合</option>
+          <option value="nearest">最近呈现帧</option>
+        </select>
+      </label>
+      <label>请求超出源时间范围时
+        <select id="oobSelect" class="select">
+          <option value="clamp">钳到边缘帧（保持）</option>
+          <option value="black">输出黑屏</option>
+          <option value="loop">按时间循环</option>
+        </select>
+      </label>
+      <p class="hint">请求区间始终是 t0–t1；缓存按所需时间范围与内存预算管理，预算不足只触发驱逐/重解码，绝不裁剪请求区间。</p>
+    </section>
+  </aside>
+
+  <!-- ===================== CENTER: result + correspondence ===================== -->
+  <section class="col center-col">
+    <section class="card result-card">
+      <div class="result-toolbar">
+        <div class="view-tabs" id="viewTabs">
+          <button type="button" data-view="slice" class="tab active">切片结果</button>
+          <button type="button" data-view="diag" class="tab">时间坐标诊断</button>
+          <button type="button" data-view="overlay" class="tab">叠加诊断</button>
+        </div>
+        <div class="result-meta" id="resultMeta">初始化内核…</div>
+      </div>
+
+      <div class="stage" id="stage">
+        <canvas id="sliceCanvas" width="640" height="360"></canvas>
+        <canvas id="diagCanvas" width="640" height="360" class="diag-canvas" hidden></canvas>
+        <div id="kernelError" class="kernel-error" hidden></div>
+        <div id="liveBadge" class="live-badge" hidden></div>
+        <div id="cursorTag" class="cursor-tag" hidden></div>
+      </div>
+
+      <div class="transport">
+        <button type="button" id="playBtn" class="btn primary icon-btn" title="播放/暂停">❚❚</button>
+        <input type="range" id="timeScrub" class="scrub" min="0" max="6" step="0.001" value="0">
+        <span class="time-readout" id="timeReadout">0.00 / 6.00 s</span>
+        <label class="chk compact"><input type="checkbox" id="loopChk" checked> 循环</label>
+        <label class="compact">fps
+          <select id="fpsSelect" class="select mini">
+            <option>15</option><option selected>30</option><option>24</option><option>60</option>
+          </select>
+        </label>
+        <label class="compact">时长
+          <input type="number" id="durationInput" class="num mini" min="0.5" max="30" step="0.5" value="6">s
+        </label>
+        <label class="chk compact"><input type="checkbox" id="liveChk"> 实时模式</label>
+        <label class="compact" id="latencyWrap">延迟
+          <input type="range" id="latencyRange" class="mini-range" min="0" max="3" step="0.1" value="0.6">
+          <span id="latencyVal">0.6s</span>
+        </label>
+      </div>
+    </section>
+
+    <div class="correspondence-grid">
+      <section class="card corr-card">
+        <h2>③ 像素 → 源帧对应 <span class="hint-inline">在结果图上移动光标</span></h2>
+        <div class="corr-top">
+          <div class="thumb-frame">
+            <canvas id="sourceThumb" width="224" height="126"></canvas>
+            <div class="thumb-cap" id="sourceThumbCap">等待光标…</div>
+          </div>
+          <div class="corr-info" id="corrInfo">
+            <div class="corr-line"><span>结果像素</span><b id="ciXY">—</b></div>
+            <div class="corr-line"><span>字段坐标 v</span><b id="ciV">—</b></div>
+            <div class="corr-line"><span>原始请求 tRaw</span><b id="ciTRaw">—</b></div>
+            <div class="corr-line"><span>实际取样 tUsed</span><b id="ciTUsed">—</b></div>
+            <div class="corr-line"><span>镜头 / 源帧</span><b id="ciShot">—</b></div>
+            <div class="corr-line"><span>重建</span><b id="ciRecon">—</b></div>
+            <div class="corr-flags" id="ciFlags"></div>
+          </div>
+        </div>
+        <canvas id="timeChart" width="640" height="150"></canvas>
+        <p class="hint">曲线 = 当前光标所在行（默认中线）每个结果列经内核解析出的 tUsed（亮青）与 tRaw（暗灰虚线）；琥珀色虚线为镜头切点时刻，与诊断图、导出 CSV 出自同一时间数组。</p>
+      </section>
+
+      <section class="card source-card">
+        <h2>源素材 / 镜头边界</h2>
+        <div id="sourceInfo" class="source-info">加载中…</div>
+        <button type="button" id="detectShotsBtn" class="btn small">自动检测镜头边界</button>
+        <div id="shotsList" class="shots-list"></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ===================== RIGHT: export + status ===================== -->
+  <aside class="col right-col">
+    <section class="card">
+      <h2>④ 导出可复算产物</h2>
+      <label>导出分辨率
+        <select id="resSelect" class="select">
+          <option value="source" selected>与源一致（640×360）</option>
+          <option value="0.5">预览 0.5×（320×180）</option>
+          <option value="0.75">0.75×（480×270）</option>
+          <option value="1">1×（640×360）</option>
+          <option value="custom">自定义…</option>
+        </select>
+      </label>
+      <div class="form-row wrap">
+        <label class="chk"><input type="checkbox" id="fmtMp4" checked> MP4(H.264)</label>
+        <label class="chk"><input type="checkbox" id="fmtGif" checked> GIF</label>
+        <label class="chk"><input type="checkbox" id="fmtZip" checked> ZIP 全包</label>
+      </div>
+      <label class="slider-label">缓存内存预算 <span class="val" id="budgetVal">384 MB</span>
+        <input type="range" id="budgetRange" min="64" max="1024" step="32" value="384"></label>
+      <button type="button" id="exportBtn" class="btn primary block big">导出动画 + params.json + 审计</button>
+      <div id="jobProgress" class="job-progress" hidden>
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="job-detail" id="jobDetail">排队…</div>
+      </div>
+      <div id="jobResult" class="job-result"></div>
+    </section>
+
+    <section class="card">
+      <h2>内核运行状态</h2>
+      <div id="kernelStatus" class="kernel-status">启动中…</div>
+      <pre id="cacheStats" class="cache-stats">cache: —</pre>
+      <div id="verifySummary" class="verify-summary"></div>
+    </section>
+
+    <section class="card help-card">
+      <h2>启动与验证</h2>
+      <ol class="help-list">
+        <li>本界面由 <code>npm start</code> 启动的本地服务提供（默认 <code>http://127.0.0.1:8787/</code>）。</li>
+        <li>内置素材是带真实 PTS 的 120 帧 VFR 图像序列：3 个镜头、6 条带编号的移动色带与已知轨迹。</li>
+        <li>“运行内核核对”会执行逐像素溯源、色带轨迹、镜头策略、越界、实时延迟、缓存预算与导出复算共 10 组检查。</li>
+        <li>命令行：<code>npm run calib</code> 重建素材；<code>npm run verify</code> 核对；<code>npm run reproduce &lt;导出目录&gt;</code> 用 params.json 复算。</li>
+      </ol>
+    </section>
+  </aside>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

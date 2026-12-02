@@ -1,0 +1,61 @@
+{
+  "tool": "spacetime-slice-animator audit",
+  "kernelVersion": "1.0.0",
+  "ranAt": "2026-12-02T06:46:20.469Z",
+  "quick": false,
+  "total": 10,
+  "passed": 10,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "VFR 时间线按呈现时间建邻域（非帧序号×帧率）",
+      "ok": true,
+      "detail": "120 帧, 3 镜头, 2 切点, 时长 8.56s"
+    },
+    {
+      "name": "时间场基础坐标（水平/径向/运动）",
+      "ok": true,
+      "detail": "水平两端/径向中心/扫描位移均正确"
+    },
+    {
+      "name": "逐像素源时刻与字段参数严格一致（独立公式）",
+      "ok": true,
+      "detail": "4 行 × 38 列 + gamma 曲线全部吻合"
+    },
+    {
+      "name": "纯色编码源：输出像素颜色==其时刻所选源帧（端到端溯源）",
+      "ok": true,
+      "detail": "nearest 32 列逐像素一致；linear 6 列时间权重混合一致"
+    },
+    {
+      "name": "编号移动色带轨迹：每列检出位置 == 独立公式预测的来源时刻轨迹",
+      "ok": true,
+      "detail": "540/546 列-色带吻合 (98.9%)，叠加图 outputs/band-trajectory-overlay.png"
+    },
+    {
+      "name": "镜头边界策略：raw 跨镜头混合 / clamp 钳位冻结缝 / monotone 单调过渡",
+      "ok": true,
+      "detail": "raw@x80 混合 R=113; clamp 平台 x74-99 全蓝且 t=0.35; monotone 全单调、x93 缓动吻合"
+    },
+    {
+      "name": "边界外请求政策：clamp 钳位 / black 黑屏 / loop 循环",
+      "ok": true,
+      "detail": "三种越界政策像素行为均正确"
+    },
+    {
+      "name": "实时模式：未来帧不可读时输出时钟被延迟并报告必要等待",
+      "ok": true,
+      "detail": "阻塞时报告延迟 400ms，输出时钟保持；需求上界 tMax=8.53s"
+    },
+    {
+      "name": "内存预算：小预算 LRU 缓存驱逐不改变像素、不裁请求区间",
+      "ok": true,
+      "detail": "loads=480 evictions=469 peakMB=32.52 budget=10MB；与全量驻留参考逐像素一致 (diffs=0)"
+    },
+    {
+      "name": "导出真实动画 + params.json 可复算（MP4/GIF/PNG/ZIP）",
+      "ok": true,
+      "detail": "4 帧 @10fps MP4 时长 0.40s；GIF/ZIP/审计齐全；params.json 复算帧与 frame_00001.png 字节一致"
+    }
+  ]
+}
